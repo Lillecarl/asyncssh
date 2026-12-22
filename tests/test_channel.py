@@ -978,6 +978,17 @@ class _TestChannel(ServerTestCase):
                     await _create_session(conn, 'echo')
 
     @asynctest
+    async def test_connection_close_after_pty_request(self):
+        """Test the connection closing after a PTY request succeeds"""
+
+        with patch('asyncssh.connection.SSHClientChannel',
+                   _CloseAfterReplyChannel):
+            async with self.connect() as conn:
+                with self.assertRaises(asyncssh.ChannelOpenError):
+                    await _create_session(conn, 'echo', term_type='ansi',
+                                          x11_forwarding=True)
+
+    @asynctest
     async def test_invalid_channel_request(self):
         """Test sending non-ASCII channel request"""
 
