@@ -42,6 +42,7 @@ from asyncssh.constants import MSG_CHANNEL_DATA
 from asyncssh.constants import MSG_CHANNEL_EXTENDED_DATA
 from asyncssh.constants import MSG_CHANNEL_EOF, MSG_CHANNEL_CLOSE
 from asyncssh.constants import MSG_CHANNEL_SUCCESS
+from asyncssh.constants import OPEN_CONNECT_FAILED
 from asyncssh.packet import Boolean, Byte, String, UInt32
 from asyncssh.public_key import CERT_TYPE_USER
 from asyncssh.stream import SSHTCPStreamSession, SSHUNIXStreamSession
@@ -162,6 +163,60 @@ async def _create_session(conn, command=None, *, subsystem=None, **kwargs):
 
     return await conn.create_session(_ClientSession, command,
                                      subsystem=subsystem, **kwargs)
+
+
+class _CloseAfterReplyChannel(asyncssh.SSHClientChannel):
+    """Client channel whose connection closes right after a request reply
+
+       The reply has resolved the waiter, but the task that made the
+       request has not resumed yet when the connection is cleaned up.
+
+    """
+
+    def _process_response(self, pkttype, _pktid, packet):
+        """Process a response, then the close of the connection"""
+
+        super()._process_response(pkttype, _pktid, packet)
+        self.process_connection_close(None)
+
+    _packet_handlers = {
+        # pylint: disable-next=protected-access
+        **asyncssh.SSHClientChannel._packet_handlers,
+        MSG_CHANNEL_SUCCESS: _process_response
+    }
+
+
+class _CloseBeforeReplyChannel(asyncssh.SSHClientChannel):
+    """Client channel whose connection closes before a request reply
+
+       The cleanup resolves the waiter for the reply with a failure.
+
+    """
+
+    def _send_request(self, request, *args, want_reply=False):
+        """Send a request, then process the close of the connection"""
+
+        super()._send_request(request, *args, want_reply=want_reply)
+
+        if want_reply:
+            self.process_connection_close(None)
+
+
+class _CloseAfterOpenChannel(asyncssh.SSHClientChannel):
+    """Client channel whose connection closes right after it opens
+
+       The open confirmation has resolved the waiter, but the task that
+       opened the channel has not resumed yet when it is cleaned up.
+
+    """
+
+    def process_open_confirmation(self, send_chan, send_window,
+                                  send_pktsize, packet):
+        """Process an open confirmation, then the close of the connection"""
+
+        super().process_open_confirmation(send_chan, send_window,
+                                          send_pktsize, packet)
+        self.process_connection_close(None)
 
 
 class _ServerChannel(asyncssh.SSHServerChannel):
@@ -1015,6 +1070,48 @@ class _TestChannel(ServerTestCase):
                 chan, _ = await _create_session(conn)
 
                 self.assertFalse(await chan.make_request('unknown'))
+
+    async def _check_close_during_open(self, channel_class, **kwargs):
+        """Check a session open where the connection closes partway"""
+
+        with patch('asyncssh.connection.SSHClientChannel', channel_class):
+            async with self.connect() as conn:
+                with self.assertRaises(asyncssh.ChannelOpenError) as exc:
+                    await _create_session(conn, 'echo', **kwargs)
+
+                self.assertEqual(exc.exception.code, OPEN_CONNECT_FAILED)
+
+    @asynctest
+    async def test_connection_close_after_open(self):
+        """Test the connection closing after a session open succeeds"""
+
+        await self._check_close_during_open(_CloseAfterOpenChannel)
+
+    @asynctest
+    async def test_connection_close_after_session_request(self):
+        """Test the connection closing after a session request succeeds"""
+
+        await self._check_close_during_open(_CloseAfterReplyChannel)
+
+    @asynctest
+    async def test_connection_close_before_session_reply(self):
+        """Test the connection closing before a session request reply"""
+
+        await self._check_close_during_open(_CloseBeforeReplyChannel)
+
+    @asynctest
+    async def test_connection_close_after_pty_request(self):
+        """Test the connection closing after a PTY request succeeds"""
+
+        await self._check_close_during_open(_CloseAfterReplyChannel,
+                                            term_type='ansi')
+
+    @asynctest
+    async def test_connection_close_before_pty_reply(self):
+        """Test the connection closing before a PTY request reply"""
+
+        await self._check_close_during_open(_CloseBeforeReplyChannel,
+                                            term_type='ansi')
 
     @asynctest
     async def test_invalid_channel_request(self):

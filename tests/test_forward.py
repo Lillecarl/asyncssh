@@ -259,6 +259,30 @@ def _closed_port():
         return sock.getsockname()[1]
 
 
+class _CloseAfterOpenTCPChannel(asyncssh.SSHTCPChannel):
+    """TCP channel whose connection closes right after it opens"""
+
+    def process_open_confirmation(self, send_chan, send_window,
+                                  send_pktsize, packet):
+        """Process an open confirmation, then the close of the connection"""
+
+        super().process_open_confirmation(send_chan, send_window,
+                                          send_pktsize, packet)
+        self.process_connection_close(None)
+
+
+class _CloseAfterOpenUNIXChannel(asyncssh.SSHUNIXChannel):
+    """UNIX channel whose connection closes right after it opens"""
+
+    def process_open_confirmation(self, send_chan, send_window,
+                                  send_pktsize, packet):
+        """Process an open confirmation, then the close of the connection"""
+
+        super().process_open_confirmation(send_chan, send_window,
+                                          send_pktsize, packet)
+        self.process_connection_close(None)
+
+
 class _ClientConn(asyncssh.SSHClientConnection):
     """Patched SSH client connection for unit testing"""
 
@@ -855,6 +879,18 @@ class _TestTCPForwarding(_CheckForwarding):
 
         async with self.connect() as conn:
             await self._check_connection(conn)
+
+    @asynctest
+    async def test_connection_close_after_open(self):
+        """Test the connection closing after a remote connection opens"""
+
+        with patch('asyncssh.connection.SSHTCPChannel',
+                   _CloseAfterOpenTCPChannel):
+            async with self.connect() as conn:
+                with self.assertRaises(asyncssh.ChannelOpenError) as exc:
+                    await conn.open_connection('', 7)
+
+                self.assertEqual(exc.exception.code, OPEN_CONNECT_FAILED)
 
     @asynctest
     async def test_connection_failure(self):
@@ -2040,6 +2076,18 @@ class _TestUNIXForwarding(_CheckForwarding):
 
         async with self.connect() as conn:
             await self._check_unix_connection(conn)
+
+    @asynctest
+    async def test_unix_connection_close_after_open(self):
+        """Test the connection closing after a remote UNIX connection opens"""
+
+        with patch('asyncssh.connection.SSHUNIXChannel',
+                   _CloseAfterOpenUNIXChannel):
+            async with self.connect() as conn:
+                with self.assertRaises(asyncssh.ChannelOpenError) as exc:
+                    await conn.open_unix_connection('/echo')
+
+                self.assertEqual(exc.exception.code, OPEN_CONNECT_FAILED)
 
     @asynctest
     async def test_unix_connection_failure(self):

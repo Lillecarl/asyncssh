@@ -31,6 +31,7 @@ from unittest.mock import Mock, patch
 
 import asyncssh
 
+from asyncssh.constants import MSG_CHANNEL_SUCCESS, OPEN_CONNECT_FAILED
 from asyncssh.listener import create_tcp_forward_listener
 from asyncssh.misc import maybe_wait_closed
 from asyncssh.packet import Boolean, String, UInt32
@@ -145,6 +146,22 @@ class _X11ClientChannel(asyncssh.SSHClientChannel):
         return await self._make_request(b'x11-req', Boolean(False),
                                         String(proto), String(data),
                                         UInt32(screen))
+
+
+class _CloseAfterReplyChannel(asyncssh.SSHClientChannel):
+    """Client channel whose connection closes right after a request reply"""
+
+    def _process_response(self, pkttype, _pktid, packet):
+        """Process a response, then the close of the connection"""
+
+        super()._process_response(pkttype, _pktid, packet)
+        self.process_connection_close(None)
+
+    _packet_handlers = {
+        # pylint: disable-next=protected-access
+        **asyncssh.SSHClientChannel._packet_handlers,
+        MSG_CHANNEL_SUCCESS: _process_response
+    }
 
 
 class _X11ServerConnection(asyncssh.SSHServerConnection):
@@ -554,6 +571,56 @@ class _TestX11(ServerTestCase):
 
         await self._check_x11(exc=asyncssh.ChannelOpenError,
                               x11_display='test:0.9')
+
+    async def _check_close_during_x11(self):
+        """Check X11 setup where the connection closes partway"""
+
+        async with self.connect() as conn:
+            with self.assertRaises(asyncssh.ChannelOpenError) as exc:
+                await _create_x11_process(conn)
+
+            self.assertEqual(exc.exception.code, OPEN_CONNECT_FAILED)
+
+            # pylint: disable-next=protected-access
+            self.assertIsNone(conn._x11_listener)
+
+    @asynctest
+    async def test_connection_close_after_x11_request(self):
+        """Test the connection closing after an X11 request succeeds"""
+
+        with patch('asyncssh.connection.SSHClientChannel',
+                   _CloseAfterReplyChannel):
+            await self._check_close_during_x11()
+
+    @asynctest
+    async def test_connection_close_during_x11_attach(self):
+        """Test the connection closing while attaching to an X11 display"""
+
+        attach = asyncssh.SSHClientConnection.attach_x11_listener
+
+        async def _attach(conn, chan, *args):
+            """Close the connection before the attach completes"""
+
+            chan.process_connection_close(None)
+            return await attach(conn, chan, *args)
+
+        with patch('asyncssh.connection.SSHClientConnection.'
+                   'attach_x11_listener', _attach):
+            await self._check_close_during_x11()
+
+    @asynctest
+    async def test_connection_close_during_x11_attach_failure(self):
+        """Test the connection closing while an X11 attach fails"""
+
+        async def _attach(_conn, chan, *_args):
+            """Close the connection, then fail the attach"""
+
+            chan.process_connection_close(None)
+            raise ValueError('X11 attach failed')
+
+        with patch('asyncssh.connection.SSHClientConnection.'
+                   'attach_x11_listener', _attach):
+            await self._check_close_during_x11()
 
     @asynctest
     async def test_xauth_environment(self):
