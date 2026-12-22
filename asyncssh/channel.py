@@ -1326,6 +1326,12 @@ class SSHClientChannel(SSHChannel[AnyStr]):
             raise ChannelOpenError(OPEN_REQUEST_SESSION_FAILED,
                                    'Session request failed')
 
+        if self._session is None:
+            # The connection closed after the session request succeeded
+            # but before this task resumed, and cleanup dropped the session
+            raise ChannelOpenError(OPEN_CONNECT_FAILED,
+                                   'SSH connection closed')
+
         self._session.session_started()
         self._conn.create_task(self._start_reading(), self.logger)
 
