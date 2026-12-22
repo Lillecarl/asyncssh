@@ -1273,6 +1273,12 @@ class SSHClientChannel(SSHChannel[AnyStr]):
         if x11_forwarding:
             self.logger.debug1('  X11 forwarding enabled')
 
+            if self._conn is None:
+                # The connection closed after the PTY request succeeded
+                # but before this task resumed, and cleanup dropped it
+                raise ChannelOpenError(OPEN_CONNECT_FAILED,
+                                       'SSH connection closed')
+
             try:
                 attach_result: Optional[Tuple[bytes, bytes, int]] = \
                     await self._conn.attach_x11_listener(
@@ -1325,6 +1331,12 @@ class SSHClientChannel(SSHChannel[AnyStr]):
             self.close()
             raise ChannelOpenError(OPEN_REQUEST_SESSION_FAILED,
                                    'Session request failed')
+
+        if self._session is None:
+            # The connection closed after the session request succeeded
+            # but before this task resumed, and cleanup dropped the session
+            raise ChannelOpenError(OPEN_CONNECT_FAILED,
+                                   'SSH connection closed')
 
         self._session.session_started()
         self._conn.create_task(self._start_reading(), self.logger)

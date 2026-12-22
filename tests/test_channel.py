@@ -164,6 +164,27 @@ async def _create_session(conn, command=None, *, subsystem=None, **kwargs):
                                      subsystem=subsystem, **kwargs)
 
 
+class _CloseAfterReplyChannel(asyncssh.SSHClientChannel):
+    """Client channel whose connection closes right after a request reply
+
+       The reply has resolved the waiter, but the task that made the
+       request has not resumed yet when the connection is cleaned up.
+
+    """
+
+    def _process_response(self, pkttype, _pktid, packet):
+        """Process a response, then the close of the connection"""
+
+        super()._process_response(pkttype, _pktid, packet)
+        self.process_connection_close(None)
+
+    _packet_handlers = {
+        # pylint: disable-next=protected-access
+        **asyncssh.SSHClientChannel._packet_handlers,
+        MSG_CHANNEL_SUCCESS: _process_response
+    }
+
+
 class _ServerChannel(asyncssh.SSHServerChannel):
     """Patched SSH server channel class for unit testing"""
 
@@ -945,6 +966,27 @@ class _TestChannel(ServerTestCase):
                 chan, _ = await _create_session(conn)
 
                 self.assertFalse(await chan.make_request('unknown'))
+
+    @asynctest
+    async def test_connection_close_after_session_request(self):
+        """Test the connection closing after a session request succeeds"""
+
+        with patch('asyncssh.connection.SSHClientChannel',
+                   _CloseAfterReplyChannel):
+            async with self.connect() as conn:
+                with self.assertRaises(asyncssh.ChannelOpenError):
+                    await _create_session(conn, 'echo')
+
+    @asynctest
+    async def test_connection_close_after_pty_request(self):
+        """Test the connection closing after a PTY request succeeds"""
+
+        with patch('asyncssh.connection.SSHClientChannel',
+                   _CloseAfterReplyChannel):
+            async with self.connect() as conn:
+                with self.assertRaises(asyncssh.ChannelOpenError):
+                    await _create_session(conn, 'echo', term_type='ansi',
+                                          x11_forwarding=True)
 
     @asynctest
     async def test_invalid_channel_request(self):
