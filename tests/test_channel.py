@@ -1107,6 +1107,14 @@ class _TestChannel(ServerTestCase):
                                             term_type='ansi')
 
     @asynctest
+    async def test_connection_close_after_pty_request_with_x11(self):
+        """Test the connection closing after a PTY request before X11"""
+
+        await self._check_close_during_open(_CloseAfterReplyChannel,
+                                            term_type='ansi',
+                                            x11_forwarding=True)
+
+    @asynctest
     async def test_connection_close_before_pty_reply(self):
         """Test the connection closing before a PTY request reply"""
 
